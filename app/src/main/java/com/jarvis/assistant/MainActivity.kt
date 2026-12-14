@@ -456,33 +456,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val screenSummary = JarvisAccessibilityService.instance?.readScreenSummary()
 
         lifecycleScope.launch {
-            var reply = withContext(Dispatchers.IO) {
+            val firstReply = withContext(Dispatchers.IO) {
                 aiEngine.ask(prompt, imageBase64 = imageBase64, screenSummary = screenSummary)
             }
 
-            var parsed = ActionExecutor.parseResponse(reply.text)
+            var activeReply = firstReply
+            var activeParsed = ActionExecutor.parseResponse(activeReply.text)
 
             // Si la IA pidió búsqueda web en tiempo real, la ejecutamos y devolvemos los datos vivos
-            if (parsed.actionType == "BUSCAR_WEB") {
-                val query = parsed.args.getOrNull(0) ?: prompt
+            if (activeParsed.actionType == "BUSCAR_WEB") {
+                val query = activeParsed.args.getOrNull(0) ?: prompt
                 tvStatus.text = "BUSCANDO EN INTERNET: $query"
                 val webData = withContext(Dispatchers.IO) {
                     WebSearchTool.searchLive(query)
                 }
-                reply = withContext(Dispatchers.IO) {
+                val webReply = withContext(Dispatchers.IO) {
                     aiEngine.ask(prompt, imageBase64 = null, screenSummary = null, extraWebContext = webData)
                 }
-                parsed = ActionExecutor.parseResponse(reply.text)
+                activeReply = webReply
+                activeParsed = ActionExecutor.parseResponse(webReply.text)
             }
 
-            tvStatus.text = "MOTOR ACTIVO: ${reply.providerUsed}"
+            val finalReply = activeReply
+            val finalParsed = activeParsed
+            val resolvedAction = finalParsed.actionType
 
-            val finalSpeech = parsed.spokenText.ifBlank { "Listo, ejecutando orden." }
-            appendLog("J.A.R.V.I.S. [${reply.providerUsed}]", finalSpeech)
+            tvStatus.text = "MOTOR ACTIVO: ${finalReply.providerUsed}"
+
+            val finalSpeech = finalParsed.spokenText.ifBlank { "Listo, ejecutando orden." }
+            appendLog("J.A.R.V.I.S. [${finalReply.providerUsed}]", finalSpeech)
             speak(finalSpeech)
 
-            if (parsed.actionType != null && parsed.actionType != "BUSCAR_WEB") {
-                val actionNote = ActionExecutor.execute(this@MainActivity, parsed.actionType, parsed.args)
+            if (resolvedAction != null && resolvedAction != "BUSCAR_WEB") {
+                val actionNote = ActionExecutor.execute(this@MainActivity, resolvedAction, finalParsed.args)
                 if (actionNote.isNotBlank()) {
                     appendLog("Acción", actionNote)
                 }
