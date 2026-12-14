@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">J.A.R.V.I.S.</string>
+    <string name="accessibility_service_label">J.A.R.V.I.S. Control de Apps</string>
+    <string name="accessibility_service_description">Permite que J.A.R.V.I.S. navegue entre aplicaciones, lea contenido en pantalla y envíe mensajes cuando se lo pidas.</string>
+</resources>
