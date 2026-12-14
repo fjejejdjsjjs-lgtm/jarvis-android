@@ -76,8 +76,6 @@ class HybridAiEngine(private val settings: SettingsStore) {
         val systemPrompt = buildSystemPrompt(screenSummary)
         val errors = mutableListOf<String>()
 
-        // Orden inteligente en modo híbrido:
-        // Si hay imagen de cámara, priorizamos Gemini o Groq Vision; si es texto puro, Groq -> Gemini -> OpenRouter
         val providerOrder = if (imageBase64 != null) {
             listOf("GEMINI", "GROQ", "OPENROUTER")
         } else {
@@ -121,61 +119,111 @@ class HybridAiEngine(private val settings: SettingsStore) {
         )
     }
 
-    private fun callGroq(systemPrompt: String, userMessage: String, imageBase64: String?): String {
-        val model = if (imageBase64 != null) {
-            "meta-llama/llama-4-scout-17b-16e-instruct"
-        } else {
-            "llama-3.3-70b-versatile"
-        }
+    private fun postOpenAiCompatible(
+        url: String,
+        apiKey: String,
+        models: List<String>,
+        systemPrompt: String,
+        userMessage: String,
+        imageBase64: String?,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): String {
+        var lastError = "sin respuesta"
+        for (modelId in models) {
+            try {
+                val messages = JSONArray()
+                messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+                for (turn in history.takeLast(8)) {
+                    messages.put(JSONObject().put("role", turn.role).put("content", turn.text))
+                }
 
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        for (turn in history.takeLast(10)) {
-            messages.put(JSONObject().put("role", turn.role).put("content", turn.text))
-        }
+                if (imageBase64 != null) {
+                    val contentArr = JSONArray()
+                    contentArr.put(JSONObject().put("type", "text").put("text", userMessage))
+                    contentArr.put(
+                        JSONObject()
+                            .put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageBase64"))
+                    )
+                    messages.put(JSONObject().put("role", "user").put("content", contentArr))
+                } else {
+                    messages.put(JSONObject().put("role", "user").put("content", userMessage))
+                }
 
-        if (imageBase64 != null) {
-            val contentArr = JSONArray()
-            contentArr.put(JSONObject().put("type", "text").put("text", userMessage))
-            contentArr.put(
-                JSONObject()
-                    .put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageBase64"))
-            )
-            messages.put(JSONObject().put("role", "user").put("content", contentArr))
-        } else {
-            messages.put(JSONObject().put("role", "user").put("content", userMessage))
-        }
+                val payload = JSONObject()
+                    .put("model", modelId)
+                    .put("messages", messages)
+                    .put("temperature", 0.7)
+                    .put("max_tokens", 450)
 
-        val payload = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            .put("temperature", 0.7)
-            .put("max_tokens", 450)
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $apiKey")
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(jsonMedia))
 
-        val request = Request.Builder()
-            .url("https://api.groq.com/openai/v1/chat/completions")
-            .header("Authorization", "Bearer ${settings.groqKey}")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMedia))
-            .build()
+                for ((k, v) in extraHeaders) {
+                    reqBuilder.header(k, v)
+                }
 
-        client.newCall(request).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastError = "$modelId -> HTTP ${resp.code}"
+                        continue
+                    }
+                    val json = JSONObject(bodyStr)
+                    val content = json.optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content")
+                        .orEmpty()
+                    if (content.isNotBlank()) return content
+                    lastError = "$modelId -> respuesta vacía"
+                }
+            } catch (e: Exception) {
+                lastError = "$modelId -> ${e.message}"
             }
-            val json = JSONObject(bodyStr)
-            return json.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
         }
+        throw IllegalStateException(lastError)
+    }
+
+    private fun callGroq(systemPrompt: String, userMessage: String, imageBase64: String?): String {
+        val candidateModels = if (imageBase64 != null) {
+            listOf(
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "qwen/qwen3.8-27b",
+                "openai/gpt-oss-120b"
+            )
+        } else {
+            listOf(
+                "openai/gpt-oss-120b",
+                "openai/gpt-oss-20b",
+                "qwen/qwen3.8-27b",
+                "meta-models/muse-spark-open"
+            )
+        }
+
+        return postOpenAiCompatible(
+            url = "https://api.groq.com/openai/v1/chat/completions",
+            apiKey = settings.groqKey,
+            models = candidateModels,
+            systemPrompt = systemPrompt,
+            userMessage = userMessage,
+            imageBase64 = imageBase64
+        )
     }
 
     private fun callGemini(systemPrompt: String, userMessage: String, imageBase64: String?): String {
+        val candidateModels = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-flash"
+        )
+
         val contents = JSONArray()
-        for (turn in history.takeLast(10)) {
+        for (turn in history.takeLast(8)) {
             val geminiRole = if (turn.role == "assistant") "model" else "user"
             contents.put(
                 JSONObject()
@@ -206,82 +254,71 @@ class HybridAiEngine(private val settings: SettingsStore) {
             .put("contents", contents)
             .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
 
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${settings.geminiKey}"
-        val request = Request.Builder()
-            .url(url)
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMedia))
-            .build()
+        var lastError = "sin respuesta"
+        for (modelId in candidateModels) {
+            try {
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent?key=${settings.geminiKey}"
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Content-Type", "application/json")
+                    .post(payload.toString().toRequestBody(jsonMedia))
+                    .build()
 
-        client.newCall(request).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
+                client.newCall(request).execute().use { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastError = "$modelId -> HTTP ${resp.code}"
+                        continue
+                    }
+                    val json = JSONObject(bodyStr)
+                    val parts = json.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                    if (parts != null) {
+                        val sb = StringBuilder()
+                        for (i in 0 until parts.length()) {
+                            val t = parts.optJSONObject(i)?.optString("text").orEmpty()
+                            if (t.isNotBlank()) sb.append(t)
+                        }
+                        if (sb.isNotBlank()) return sb.toString()
+                    }
+                    lastError = "$modelId -> sin texto"
+                }
+            } catch (e: Exception) {
+                lastError = "$modelId -> ${e.message}"
             }
-            val json = JSONObject(bodyStr)
-            val parts = json.getJSONArray("candidates")
-                .getJSONObject(0)
-                .getJSONObject("content")
-                .getJSONArray("parts")
-            val sb = StringBuilder()
-            for (i in 0 until parts.length()) {
-                val t = parts.optJSONObject(i)?.optString("text").orEmpty()
-                if (t.isNotBlank()) sb.append(t)
-            }
-            return sb.toString()
         }
+        throw IllegalStateException(lastError)
     }
 
     private fun callOpenRouter(systemPrompt: String, userMessage: String, imageBase64: String?): String {
-        val model = if (imageBase64 != null) {
-            "google/gemma-3-27b-it:free"
-        } else {
-            "meta-llama/llama-3.3-70b-instruct:free"
-        }
-
-        val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
-        for (turn in history.takeLast(8)) {
-            messages.put(JSONObject().put("role", turn.role).put("content", turn.text))
-        }
-
-        if (imageBase64 != null) {
-            val contentArr = JSONArray()
-            contentArr.put(JSONObject().put("type", "text").put("text", userMessage))
-            contentArr.put(
-                JSONObject()
-                    .put("type", "image_url")
-                    .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$imageBase64"))
+        val candidateModels = if (imageBase64 != null) {
+            listOf(
+                "openrouter/free",
+                "google/gemma-4-26b-a4b:free",
+                "google/gemma-3-27b-it:free"
             )
-            messages.put(JSONObject().put("role", "user").put("content", contentArr))
         } else {
-            messages.put(JSONObject().put("role", "user").put("content", userMessage))
+            listOf(
+                "openrouter/free",
+                "google/gemma-4-26b-a4b:free",
+                "google/gemma-4-31b:free",
+                "meta-llama/llama-3.3-70b-instruct:free"
+            )
         }
 
-        val payload = JSONObject()
-            .put("model", model)
-            .put("messages", messages)
-            .put("max_tokens", 450)
-
-        val request = Request.Builder()
-            .url("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", "Bearer ${settings.openRouterKey}")
-            .header("HTTP-Referer", "https://github.com/jarvis-android")
-            .header("X-Title", "JARVIS Android")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(jsonMedia))
-            .build()
-
-        client.newCall(request).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code}")
-            }
-            val json = JSONObject(bodyStr)
-            return json.getJSONArray("choices")
-                .getJSONObject(0)
-                .getJSONObject("message")
-                .getString("content")
-        }
+        return postOpenAiCompatible(
+            url = "https://openrouter.ai/api/v1/chat/completions",
+            apiKey = settings.openRouterKey,
+            models = candidateModels,
+            systemPrompt = systemPrompt,
+            userMessage = userMessage,
+            imageBase64 = imageBase64,
+            extraHeaders = mapOf(
+                "HTTP-Referer" to "https://github.com/jarvis-android",
+                "X-Title" to "JARVIS Android"
+            )
+        )
     }
 }

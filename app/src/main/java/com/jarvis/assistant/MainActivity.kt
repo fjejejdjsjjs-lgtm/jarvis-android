@@ -481,8 +481,8 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             appendLog("J.A.R.V.I.S. [${reply.providerUsed}]", finalSpeech)
             speak(finalSpeech)
 
-val actionType = parsed.actionType
-if (actionType != null && actionType != "BUSCAR_WEB") {val actionNote = ActionExecutor.execute(this@MainActivity, actionType, parsed.args)
+            if (parsed.actionType != null && parsed.actionType != "BUSCAR_WEB") {
+                val actionNote = ActionExecutor.execute(this@MainActivity, parsed.actionType, parsed.args)
                 if (actionNote.isNotBlank()) {
                     appendLog("Acción", actionNote)
                 }
