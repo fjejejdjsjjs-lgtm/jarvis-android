@@ -166,11 +166,11 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     reqBuilder.header(k, v)
                 }
 
-                client.newCall(reqBuilder.build()).execute().use { resp ->
+                val foundContent = client.newCall(reqBuilder.build()).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        continue
+                        return@use ""
                     }
                     val json = JSONObject(bodyStr)
                     val content = json.optJSONArray("choices")
@@ -178,9 +178,12 @@ class HybridAiEngine(private val settings: SettingsStore) {
                         ?.optJSONObject("message")
                         ?.optString("content")
                         .orEmpty()
-                    if (content.isNotBlank()) return content
-                    lastError = "$modelId -> respuesta vacía"
+                    if (content.isNotBlank()) content else {
+                        lastError = "$modelId -> respuesta vacía"
+                        ""
+                    }
                 }
+                if (foundContent.isNotBlank()) return foundContent
             } catch (e: Exception) {
                 lastError = "$modelId -> ${e.message}"
             }
@@ -264,11 +267,11 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
 
-                client.newCall(request).execute().use { resp ->
+                val geminiText = client.newCall(request).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        continue
+                        return@use ""
                     }
                     val json = JSONObject(bodyStr)
                     val parts = json.optJSONArray("candidates")
@@ -281,10 +284,16 @@ class HybridAiEngine(private val settings: SettingsStore) {
                             val t = parts.optJSONObject(i)?.optString("text").orEmpty()
                             if (t.isNotBlank()) sb.append(t)
                         }
-                        if (sb.isNotBlank()) return sb.toString()
+                        if (sb.isNotBlank()) sb.toString() else {
+                            lastError = "$modelId -> sin texto"
+                            ""
+                        }
+                    } else {
+                        lastError = "$modelId -> sin texto"
+                        ""
                     }
-                    lastError = "$modelId -> sin texto"
                 }
+                if (geminiText.isNotBlank()) return geminiText
             } catch (e: Exception) {
                 lastError = "$modelId -> ${e.message}"
             }
