@@ -193,7 +193,7 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        continue
+                        return@use
                     }
                     val json = JSONObject(bodyStr)
                     val content = json.optJSONArray("choices")
@@ -291,7 +291,7 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        continue
+                        return@use
                     }
                     val json = JSONObject(bodyStr)
                     val parts = json.optJSONArray("candidates")
