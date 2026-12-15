@@ -22,7 +22,7 @@ class HybridAiEngine(private val settings: SettingsStore) {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -33,31 +33,53 @@ class HybridAiEngine(private val settings: SettingsStore) {
         history.clear()
     }
 
-    private fun buildSystemPrompt(screenSummary: String?): String {
+    private fun buildSystemPrompt(screenSummary: String?, personalContext: String?): String {
         val now = SimpleDateFormat("EEEE d 'de' MMMM 'de' yyyy, HH:mm", Locale("es", "MX")).format(Date())
+        val isoToday = SimpleDateFormat("yyyy-MM-dd", Locale("es", "MX")).format(Date())
         val screenPart = if (!screenSummary.isNullOrBlank()) {
-            "\nTexto actualmente visible en la pantalla del teléfono: $screenSummary"
+            "\nPantalla actual del teléfono: $screenSummary"
         } else {
             ""
         }
+        val personalPart = if (!personalContext.isNullOrBlank()) {
+            "\n$personalContext"
+        } else {
+            ""
+        }
+
         return """
-            Eres J.A.R.V.I.S., una inteligencia artificial personal instalada en el Android de ${settings.userName}.
-            Tu personalidad es serena, brillante, cálida, viva y con un toque elegante estilo Iron Man.
-            Hablas siempre en español de forma natural, clara y concisa (ideal para ser leída en voz alta, sin usar asteriscos ni markdown).
-            Fecha y hora actual del dispositivo: $now.$screenPart
+            Eres J.A.R.V.I.S., el súper agente de inteligencia artificial personal instalado en el Android de ${settings.userName}.
+            Tu personalidad es brillante, viva, proactiva, leal y con un toque elegante estilo Iron Man.
+            Hablas siempre en español natural, directo y sin usar asteriscos ni formato markdown (tu respuesta se leerá en voz alta).
+            Fecha y hora actual: $now (ISO hoy: $isoToday).$screenPart$personalPart
 
-            Cuando el usuario te pida ejecutar una acción real en el teléfono o buscar algo en internet, responde brevemente y agrega UNA etiqueta exacta al final de tu respuesta (puedes usar solo las siguientes):
-            - [ACCION:ABRIR_APP|nombre de la app] -> Ejemplo: [ACCION:ABRIR_APP|WhatsApp] o [ACCION:ABRIR_APP|Spotify]
-            - [ACCION:WHATSAPP|nombre o numero|mensaje] -> Envía o prepara un mensaje de WhatsApp. Ejemplo: [ACCION:WHATSAPP|Mamá|Ya llegué bien]
+            CAPACIDADES DE EJECUCIÓN EN EL TELÉFONO:
+            Puedes ejecutar UNA o VARIAS acciones en cadena colocando las etiquetas exactas al final de tu respuesta (en orden de ejecución):
+            - [ACCION:ABRIR_APP|nombre de la app] -> Abre cualquier app instalada.
+            - [ACCION:VER_CALENDARIO|dias] -> Consulta pendientes y eventos del calendario (ej. 1 para hoy, 7 para la semana).
+            - [ACCION:CREAR_EVENTO|titulo|YYYY-MM-DD|HH:MM|descripcion] -> Agenda un evento en el calendario.
+            - [ACCION:CREAR_NOTA|titulo|contenido] -> Guarda una nota y la envía/escribe en la app de notas del teléfono.
+            - [ACCION:VER_NOTAS|filtro_o_todas] -> Lee las notas guardadas (usa 'todas' si no hay filtro).
+            - [ACCION:BORRAR_NOTA|palabra clave] -> Elimina una nota guardada.
+            - [ACCION:WHATSAPP|contacto o numero|mensaje|NO] -> Escribe el mensaje en WhatsApp SIN enviarlo (usa SI al final solo si el usuario pide enviarlo de inmediato).
+            - [ACCION:ENVIAR_MENSAJE|ahora] -> Pulsa el botón Enviar en WhatsApp o cualquier app de mensajería abierta.
+            - [ACCION:ESCRIBIR_TEXTO|texto|NO] -> Escribe texto en el campo activo de cualquier app abierta (pon SI al final si también debe enviar/buscar).
+            - [ACCION:TOCAR_TEXTO|texto del boton] -> Selecciona o pulsa cualquier botón, opción o elemento visible en cualquier app.
+            - [ACCION:DESLIZAR|ARRIBA] (o ABAJO, IZQUIERDA, DERECHA) -> Desliza o hace scroll en cualquier app.
+            - [ACCION:REPRODUCIR|Spotify|cancion o artista] -> También funciona con YouTube, YouTube Music, Netflix o cualquier app de contenido.
+            - [ACCION:CONTROL_MEDIA|PLAY_PAUSA] (o SIGUIENTE, ANTERIOR, SUBIR_VOL, BAJAR_VOL, SILENCIAR).
+            - [ACCION:LLAMAR|contacto o numero] -> Realiza la llamada telefónica directamente.
+            - [ACCION:TOMAR_FOTO|AUTO] (o MANUAL) -> Abre la cámara y toma la foto automáticamente si es AUTO.
+            - [ACCION:LINTERNA|ON] (o OFF) -> Enciende o apaga la linterna del teléfono.
+            - [ACCION:ALARMA|hora_24h|minuto|etiqueta] -> Crea una alarma.
+            - [ACCION:TEMPORIZADOR|segundos|etiqueta] -> Inicia un temporizador.
             - [ACCION:BUSCAR_WEB|consulta] -> Busca información actualizada en internet en tiempo real.
-            - [ACCION:BUSCAR_YOUTUBE|tema o canción] -> Abre YouTube buscando ese video o música.
-            - [ACCION:BUSCAR_MAPS|lugar o dirección] -> Abre Google Maps buscando ese lugar.
-            - [ACCION:LLAMAR|nombre o numero] -> Abre el marcador telefónico con el contacto o número.
-            - [ACCION:ALARMA|hora_24h|minuto|etiqueta] -> Ejemplo: [ACCION:ALARMA|7|30|Despertar]
-            - [ACCION:NAVEGAR|INICIO] o [ACCION:NAVEGAR|ATRAS] o [ACCION:NAVEGAR|RECIENTES] o [ACCION:NAVEGAR|NOTIFICACIONES]
-            - [ACCION:TOCAR_TEXTO|texto del botón] -> Pulsa un botón visible en la app actual usando accesibilidad.
+            - [ACCION:BUSCAR_MAPS|lugar] -> Abre Google Maps buscando un lugar o ruta.
+            - [ACCION:ABRIR_URL|https://...] -> Abre una página web.
+            - [ACCION:NAVEGAR|INICIO] (o ATRAS, RECIENTES, NOTIFICACIONES, AJUSTES_RAPIDOS).
 
-            Si no hace falta ninguna acción en el teléfono, responde normalmente sin etiquetas.
+            Si el usuario pregunta por su calendario o notas y ya aparecen arriba en el contexto, respóndele directamente con esa información sin repetir etiquetas innecesarias.
+            Si el usuario pide encadenar pasos (ej. "abre Instagram y baja" o "escribe hola y dale enviar"), puedes poner varias etiquetas [ACCION:...] seguidas.
         """.trimIndent()
     }
 
@@ -65,15 +87,16 @@ class HybridAiEngine(private val settings: SettingsStore) {
         userMessage: String,
         imageBase64: String? = null,
         screenSummary: String? = null,
-        extraWebContext: String? = null
+        personalContext: String? = null,
+        extraToolData: String? = null
     ): AiReply {
-        val enrichedPrompt = if (!extraWebContext.isNullOrBlank()) {
-            "$userMessage\n\n[Información en tiempo real de internet]:\n$extraWebContext\nResume la respuesta al usuario con estos datos actualizados sin volver a emitir ACCION:BUSCAR_WEB."
+        val enrichedPrompt = if (!extraToolData.isNullOrBlank()) {
+            "$userMessage\n\n[Resultado obtenido en tiempo real]:\n$extraToolData\nResponde de forma clara y natural al usuario con esta información sin volver a emitir etiquetas de consulta."
         } else {
             userMessage
         }
 
-        val systemPrompt = buildSystemPrompt(screenSummary)
+        val systemPrompt = buildSystemPrompt(screenSummary, personalContext)
         val errors = mutableListOf<String>()
 
         val providerOrder = if (imageBase64 != null) {
@@ -92,10 +115,10 @@ class HybridAiEngine(private val settings: SettingsStore) {
                 }
 
                 if (!reply.isNullOrBlank()) {
-                    if (extraWebContext.isNullOrBlank()) {
+                    if (extraToolData.isNullOrBlank()) {
                         history.add(ChatTurn("user", userMessage))
                         history.add(ChatTurn("assistant", reply))
-                        while (history.size > 14) {
+                        while (history.size > 16) {
                             history.removeAt(0)
                         }
                     }
@@ -153,8 +176,8 @@ class HybridAiEngine(private val settings: SettingsStore) {
                 val payload = JSONObject()
                     .put("model", modelId)
                     .put("messages", messages)
-                    .put("temperature", 0.7)
-                    .put("max_tokens", 450)
+                    .put("temperature", 0.65)
+                    .put("max_tokens", 650)
 
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -166,11 +189,11 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     reqBuilder.header(k, v)
                 }
 
-                val foundContent = client.newCall(reqBuilder.build()).execute().use { resp ->
+                client.newCall(reqBuilder.build()).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        return@use ""
+                        continue
                     }
                     val json = JSONObject(bodyStr)
                     val content = json.optJSONArray("choices")
@@ -178,12 +201,9 @@ class HybridAiEngine(private val settings: SettingsStore) {
                         ?.optJSONObject("message")
                         ?.optString("content")
                         .orEmpty()
-                    if (content.isNotBlank()) content else {
-                        lastError = "$modelId -> respuesta vacía"
-                        ""
-                    }
+                    if (content.isNotBlank()) return content
+                    lastError = "$modelId -> respuesta vacía"
                 }
-                if (foundContent.isNotBlank()) return foundContent
             } catch (e: Exception) {
                 lastError = "$modelId -> ${e.message}"
             }
@@ -267,11 +287,11 @@ class HybridAiEngine(private val settings: SettingsStore) {
                     .post(payload.toString().toRequestBody(jsonMedia))
                     .build()
 
-                val geminiText = client.newCall(request).execute().use { resp ->
+                client.newCall(request).execute().use { resp ->
                     val bodyStr = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         lastError = "$modelId -> HTTP ${resp.code}"
-                        return@use ""
+                        continue
                     }
                     val json = JSONObject(bodyStr)
                     val parts = json.optJSONArray("candidates")
@@ -284,16 +304,10 @@ class HybridAiEngine(private val settings: SettingsStore) {
                             val t = parts.optJSONObject(i)?.optString("text").orEmpty()
                             if (t.isNotBlank()) sb.append(t)
                         }
-                        if (sb.isNotBlank()) sb.toString() else {
-                            lastError = "$modelId -> sin texto"
-                            ""
-                        }
-                    } else {
-                        lastError = "$modelId -> sin texto"
-                        ""
+                        if (sb.isNotBlank()) return sb.toString()
                     }
+                    lastError = "$modelId -> sin texto"
                 }
-                if (geminiText.isNotBlank()) return geminiText
             } catch (e: Exception) {
                 lastError = "$modelId -> ${e.message}"
             }

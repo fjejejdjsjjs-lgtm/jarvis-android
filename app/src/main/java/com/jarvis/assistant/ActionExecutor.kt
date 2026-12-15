@@ -1,31 +1,50 @@
 package com.jarvis.assistant
 
+import android.Manifest
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
+import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import java.net.URLEncoder
 
-data class ParsedAction(
-    val spokenText: String,
-    val actionType: String?,
+data class ActionCommand(
+    val type: String,
     val args: List<String>
+)
+
+data class ParsedResponse(
+    val spokenText: String,
+    val actions: List<ActionCommand>
 )
 
 object ActionExecutor {
 
     private val actionRegex = Regex("\\[ACCION:([A-Z_]+)\\|([^\\]]+)\\]")
 
-    fun parseResponse(rawReply: String): ParsedAction {
-        val match = actionRegex.find(rawReply)
-        if (match == null) {
-            return ParsedAction(cleanSpeech(rawReply), null, emptyList())
+    fun parseResponse(rawReply: String): ParsedResponse {
+        val matches = actionRegex.findAll(rawReply).toList()
+        if (matches.isEmpty()) {
+            return ParsedResponse(cleanSpeech(rawReply), emptyList())
         }
-        val type = match.groupValues[1].trim()
-        val args = match.groupValues[2].split("|").map { it.trim() }
-        val spoken = cleanSpeech(rawReply.replace(match.value, ""))
-        return ParsedAction(spoken, type, args)
+        val commands = mutableListOf<ActionCommand>()
+        var cleaned = rawReply
+        for (m in matches) {
+            val type = m.groupValues[1].trim()
+            val args = m.groupValues[2].split("|").map { it.trim() }
+            commands.add(ActionCommand(type, args))
+            cleaned = cleaned.replace(m.value, "")
+        }
+        return ParsedResponse(cleanSpeech(cleaned), commands)
     }
 
     private fun cleanSpeech(text: String): String {
@@ -35,34 +54,75 @@ object ActionExecutor {
             .trim()
     }
 
-    fun execute(context: Context, actionType: String, args: List<String>): String {
-        return when (actionType) {
+    fun execute(context: Context, action: ActionCommand): String {
+        val args = action.args
+        return when (action.type) {
             "ABRIR_APP" -> openAppByName(context, args.getOrNull(0).orEmpty())
-            "WHATSAPP" -> sendWhatsApp(
+            "WHATSAPP" -> handleWhatsApp(
+                context,
+                args.getOrNull(0).orEmpty(),
+                args.getOrNull(1).orEmpty(),
+                args.getOrNull(2)?.uppercase() == "SI"
+            )
+            "ENVIAR_MENSAJE" -> sendPreparedMessageNow()
+            "ESCRIBIR_TEXTO" -> typeOnScreen(
+                args.getOrNull(0).orEmpty(),
+                args.getOrNull(1)?.uppercase() == "SI"
+            )
+            "TOCAR_TEXTO" -> {
+                val label = args.getOrNull(0).orEmpty()
+                val ok = JarvisAccessibilityService.instance?.clickByText(label) ?: false
+                if (ok) "Seleccionado '$label'."
+                else "No encontré '$label' en pantalla o falta activar Accesibilidad."
+            }
+            "DESLIZAR" -> {
+                val dir = args.getOrNull(0).orEmpty()
+                val ok = JarvisAccessibilityService.instance?.performSwipe(dir) ?: false
+                if (ok) "Deslizado hacia $dir."
+                else "Activa Accesibilidad para deslizar pantallas."
+            }
+            "REPRODUCIR", "BUSCAR_EN_APP" -> playOrSearchInApp(
                 context,
                 args.getOrNull(0).orEmpty(),
                 args.getOrNull(1).orEmpty()
             )
-            "BUSCAR_YOUTUBE" -> openYouTubeSearch(context, args.getOrNull(0).orEmpty())
+            "CONTROL_MEDIA" -> controlMedia(context, args.getOrNull(0).orEmpty())
+            "CREAR_EVENTO" -> CalendarNotesManager.createCalendarEvent(
+                context,
+                args.getOrNull(0).orEmpty(),
+                args.getOrNull(1).orEmpty(),
+                args.getOrNull(2).orEmpty(),
+                args.getOrNull(3).orEmpty()
+            )
+            "CREAR_NOTA" -> CalendarNotesManager.createNote(
+                context,
+                args.getOrNull(0).orEmpty(),
+                args.getOrNull(1).orEmpty(),
+                openExternalNotesApp = true
+            )
+            "BORRAR_NOTA" -> CalendarNotesManager.deleteNote(context, args.getOrNull(0).orEmpty())
+            "LLAMAR" -> makeCallNow(context, args.getOrNull(0).orEmpty())
+            "TOMAR_FOTO" -> openCameraToTakePhoto(context, args.getOrNull(0)?.uppercase() == "AUTO")
+            "LINTERNA" -> toggleFlashlight(context, args.getOrNull(0)?.uppercase() != "OFF")
+            "BUSCAR_YOUTUBE" -> playOrSearchInApp(context, "YouTube", args.getOrNull(0).orEmpty())
             "BUSCAR_MAPS" -> openMapsSearch(context, args.getOrNull(0).orEmpty())
-            "LLAMAR" -> dialContact(context, args.getOrNull(0).orEmpty())
+            "ABRIR_URL" -> openUrl(context, args.getOrNull(0).orEmpty())
             "ALARMA" -> setAlarm(
                 context,
                 args.getOrNull(0)?.toIntOrNull() ?: 8,
                 args.getOrNull(1)?.toIntOrNull() ?: 0,
                 args.getOrNull(2) ?: "Alarma de J.A.R.V.I.S."
             )
+            "TEMPORIZADOR" -> setTimer(
+                context,
+                args.getOrNull(0)?.toIntOrNull() ?: 60,
+                args.getOrNull(1) ?: "Temporizador de J.A.R.V.I.S."
+            )
             "NAVEGAR" -> {
                 val dir = args.getOrNull(0).orEmpty()
                 val ok = JarvisAccessibilityService.instance?.navigate(dir) ?: false
                 if (ok) "Navegación ejecutada: $dir"
-                else "Activa el servicio de Accesibilidad en Ajustes para navegar entre apps."
-            }
-            "TOCAR_TEXTO" -> {
-                val label = args.getOrNull(0).orEmpty()
-                val ok = JarvisAccessibilityService.instance?.clickByText(label) ?: false
-                if (ok) "Botón '$label' presionado."
-                else "No encontré '$label' en pantalla o falta activar Accesibilidad."
+                else "Activa Accesibilidad en Ajustes para navegar entre apps."
             }
             else -> ""
         }
@@ -105,7 +165,12 @@ object ActionExecutor {
         return "No encontré la aplicación '$appQuery' instalada."
     }
 
-    private fun sendWhatsApp(context: Context, target: String, message: String): String {
+    private fun handleWhatsApp(
+        context: Context,
+        target: String,
+        message: String,
+        autoSend: Boolean
+    ): String {
         val phone = resolvePhoneNumber(context, target)
         val encodedMsg = URLEncoder.encode(message, "UTF-8")
 
@@ -122,31 +187,200 @@ object ActionExecutor {
         }
         context.startActivity(intent)
 
-        // Si Accesibilidad está activa y tenemos destinatario directo, pulsa Enviar automáticamente
-        if (!phone.isNullOrBlank() && JarvisAccessibilityService.instance != null) {
-            JarvisAccessibilityService.instance?.clickWhatsAppSendDelayed(1700L)
-            return "Abriendo WhatsApp para $target y enviando mensaje."
+        if (autoSend && !phone.isNullOrBlank()) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                JarvisAccessibilityService.instance?.clickSendButtonNow()
+            }, 1900L)
+            return "Abriendo WhatsApp para $target y enviando tu mensaje."
         }
-        return "Abriendo WhatsApp con tu mensaje listo."
+        return "Mensaje redactado para $target. Di 'enviar' cuando quieras que lo mande."
     }
 
-    private fun dialContact(context: Context, target: String): String {
+    private fun sendPreparedMessageNow(): String {
+        val acc = JarvisAccessibilityService.instance
+            ?: return "Activa Accesibilidad en Ajustes para poder pulsar Enviar."
+        return if (acc.clickSendButtonNow()) {
+            "Mensaje enviado."
+        } else {
+            "No encontré el botón de enviar en la pantalla actual."
+        }
+    }
+
+    private fun typeOnScreen(text: String, submitAfter: Boolean): String {
+        val acc = JarvisAccessibilityService.instance
+            ?: return "Activa Accesibilidad en Ajustes para escribir en otras apps."
+        return if (acc.typeTextInActiveOrFirstField(text, submitAfter)) {
+            "Texto escrito en pantalla."
+        } else {
+            "No encontré un campo de texto abierto en esta pantalla."
+        }
+    }
+
+    private fun playOrSearchInApp(context: Context, appName: String, query: String): String {
+        val lowerApp = appName.lowercase()
+
+        // 1. Spotify: usa intent nativo de reproducción por búsqueda + respaldo Accesibilidad
+        if (lowerApp.contains("spotify")) {
+            val spotifyIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.spotify.music")
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(spotifyIntent)
+                "Reproduciendo '$query' en Spotify."
+            } catch (_: Exception) {
+                openAppByName(context, "Spotify")
+                if (query.isNotBlank()) {
+                    JarvisAccessibilityService.instance?.searchAndPlayInApp(query, autoPlay = true)
+                }
+                "Abriendo Spotify y buscando '$query'."
+            }
+        }
+
+        // 2. YouTube Music
+        if (lowerApp.contains("youtube music")) {
+            val ytmIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.google.android.apps.youtube.music")
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(ytmIntent)
+                "Reproduciendo '$query' en YouTube Music."
+            } catch (_: Exception) {
+                openAppByName(context, "YouTube Music")
+                if (query.isNotBlank()) {
+                    JarvisAccessibilityService.instance?.searchAndPlayInApp(query, autoPlay = true)
+                }
+                "Buscando '$query' en YouTube Music."
+            }
+        }
+
+        // 3. YouTube
+        if (lowerApp.contains("youtube")) {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val ytIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/results?search_query=$encoded")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(ytIntent)
+            if (query.isNotBlank()) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    JarvisAccessibilityService.instance?.clickByText(query.split(" ").firstOrNull().orEmpty())
+                }, 2200L)
+            }
+            return "Buscando y reproduciendo '$query' en YouTube."
+        }
+
+        // 4. Netflix o cualquier otra app instalada
+        openAppByName(context, appName)
+        if (query.isNotBlank()) {
+            JarvisAccessibilityService.instance?.searchAndPlayInApp(query, autoPlay = true, delayMs = 1700L)
+            return "Abriendo $appName para buscar y reproducir '$query'."
+        }
+        return "Abriendo $appName."
+    }
+
+    private fun controlMedia(context: Context, command: String): String {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        return when (command.uppercase()) {
+            "PLAY_PAUSA", "PAUSA", "PAUSAR", "REPRODUCIR", "PLAY" -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                "Reproducción alternada."
+            }
+            "SIGUIENTE", "NEXT" -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_NEXT)
+                "Saltando a la siguiente pista."
+            }
+            "ANTERIOR", "PREV" -> {
+                sendMediaKey(audio, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                "Regresando a la pista anterior."
+            }
+            "SUBIR_VOL", "SUBIR" -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                "Volumen subido."
+            }
+            "BAJAR_VOL", "BAJAR" -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                "Volumen bajado."
+            }
+            "SILENCIAR", "MUTE" -> {
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                "Audio silenciado."
+            }
+            else -> "Comando multimedia no reconocido."
+        }
+    }
+
+    private fun sendMediaKey(audio: AudioManager, keyCode: Int) {
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    }
+
+    private fun makeCallNow(context: Context, target: String): String {
         val phone = resolvePhoneNumber(context, target) ?: target.replace(Regex("[^0-9+]"), "")
-        if (phone.isBlank()) return "No encontré el número de $target."
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (phone.isBlank()) return "No encontré el número de $target en tus contactos."
+
+        val canCallDirect = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+
+        return try {
+            if (canCallDirect) {
+                val callIntent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$phone")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(callIntent)
+                "Llamando a $target."
+            } else {
+                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(dialIntent)
+                "Abriendo marcador para llamar a $target."
+            }
+        } catch (_: Exception) {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(dialIntent)
+            "Marcador abierto para $target."
         }
-        context.startActivity(intent)
-        return "Preparando llamada a $target."
     }
 
-    private fun openYouTubeSearch(context: Context, query: String): String {
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+    private fun openCameraToTakePhoto(context: Context, autoShoot: Boolean): String {
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(intent)
-        return "Buscando '$query' en YouTube."
+        return try {
+            context.startActivity(intent)
+            if (autoShoot) {
+                JarvisAccessibilityService.instance?.clickCameraShutterDelayed(2200L)
+                "Cámara abierta, tomando foto automáticamente."
+            } else {
+                "Cámara abierta para tomar la foto."
+            }
+        } catch (_: Exception) {
+            openAppByName(context, "Cámara")
+        }
+    }
+
+    private fun toggleFlashlight(context: Context, turnOn: Boolean): String {
+        return try {
+            val camManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = camManager.cameraIdList.firstOrNull() ?: return "No se detectó flash."
+            camManager.setTorchMode(cameraId, turnOn)
+            if (turnOn) "Linterna encendida." else "Linterna apagada."
+        } catch (_: Exception) {
+            "No pude controlar la linterna (cierra la cámara en vivo primero si está abierta)."
+        }
     }
 
     private fun openMapsSearch(context: Context, query: String): String {
@@ -156,6 +390,15 @@ object ActionExecutor {
         }
         context.startActivity(intent)
         return "Abriendo ubicación en Google Maps."
+    }
+
+    private fun openUrl(context: Context, rawUrl: String): String {
+        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "Abriendo $url."
     }
 
     private fun setAlarm(context: Context, hour: Int, minute: Int, label: String): String {
@@ -169,7 +412,22 @@ object ActionExecutor {
             context.startActivity(intent)
             "Alarma programada a las $hour:${minute.toString().padStart(2, '0')}."
         } catch (_: Exception) {
-            "No se pudo abrir la app de reloj para crear la alarma."
+            "No se pudo abrir el reloj para crear la alarma."
+        }
+    }
+
+    private fun setTimer(context: Context, seconds: Int, label: String): String {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds.coerceAtLeast(1))
+            putExtra(AlarmClock.EXTRA_MESSAGE, label)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            "Temporizador de $seconds segundos iniciado."
+        } catch (_: Exception) {
+            "No se pudo iniciar el temporizador."
         }
     }
 

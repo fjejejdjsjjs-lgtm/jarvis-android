@@ -36,6 +36,7 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -78,12 +79,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true
-        val camGranted = results[Manifest.permission.CAMERA] == true
-        if (micGranted) {
+        if (results[Manifest.permission.RECORD_AUDIO] == true) {
             appendLog("Sistema", "Micrófono listo.")
         }
-        if (camGranted && isCameraOn) {
+        if (results[Manifest.permission.READ_CALENDAR] == true) {
+            appendLog("Sistema", "Calendario conectado.")
+        }
+        if (results[Manifest.permission.CAMERA] == true && isCameraOn) {
             bindCamera()
         }
     }
@@ -151,15 +153,16 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun requestBasePermissions() {
-        val needed = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.RECORD_AUDIO)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.CAMERA)
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-            needed.add(Manifest.permission.READ_CONTACTS)
+        val allPerms = listOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.CAMERA,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_CALENDAR,
+            Manifest.permission.WRITE_CALENDAR
+        )
+        val needed = allPerms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
@@ -183,11 +186,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 if (isLiveMode) R.drawable.bg_hud_btn_active else R.drawable.bg_hud_btn
             )
             if (isLiveMode) {
-                tvStatus.text = "MODO VIVO ACTIVO • CONVERSACIÓN CONTINUA"
+                tvStatus.text = "MODO VIVO • SÚPER AGENTE ACTIVO"
                 startListening()
             } else {
                 stopListening()
-                tvStatus.text = "LISTO • MODO HÍBRIDO"
+                tvStatus.text = "LISTO • SÚPER AGENTE v2"
             }
         }
 
@@ -230,7 +233,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
 
         btnSettings.setOnClickListener { showSettingsDialog() }
-
         btnBubble.setOnClickListener { toggleFloatingBubble() }
 
         btnSend.setOnClickListener { sendTextCommand() }
@@ -283,7 +285,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         cameraPreview.visibility = View.GONE
         btnCamera.setBackgroundResource(R.drawable.bg_hud_btn)
         btnCamera.text = "CÁMARA"
-        tvStatus.text = "LISTO • MODO HÍBRIDO"
+        tvStatus.text = "LISTO • SÚPER AGENTE v2"
     }
 
     private fun captureCameraBase64(): String? {
@@ -352,8 +354,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
                         .orEmpty()
+                        .trim()
                     if (spoken.isNotBlank()) {
-                        processUserPrompt(spoken, forceVision = false)
+                        val lower = spoken.lowercase()
+                        if (lower == "jarvis" || lower == "oye jarvis" || lower == "hey jarvis") {
+                            appendLog("Sistema", "Palabra clave 'Jarvis' detectada.")
+                            speak("Sí, ${settings.userName}, ¿qué ejecutamos?")
+                        } else {
+                            val cleanedCmd = spoken.replace(
+                                Regex("^(oye|hey|hola)?\\s*jarvis[,:\\s-]*", RegexOption.IGNORE_CASE),
+                                ""
+                            ).trim().ifEmpty { spoken }
+                            processUserPrompt(cleanedCmd, forceVision = false)
+                        }
                     } else if (isLiveMode) {
                         mainHandler.postDelayed({ startListening() }, 600)
                     } else {
@@ -415,7 +428,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                             tvStatus.text = "MODO VIVO • ESCUCHANDO..."
                             mainHandler.postDelayed({ if (isLiveMode) startListening() }, 450)
                         } else {
-                            tvStatus.text = "LISTO • MODO HÍBRIDO"
+                            tvStatus.text = "LISTO • SÚPER AGENTE v2"
                         }
                     }
                 }
@@ -434,7 +447,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_${System.currentTimeMillis()}")
     }
 
-    /* ===================== CEREBRO HÍBRIDO + ACCIONES ===================== */
+    /* ===================== CEREBRO HÍBRIDO + SÚPER AGENTE MULTI-ACCIÓN ===================== */
     private fun shouldAttachVision(prompt: String, forceVision: Boolean): Boolean {
         if (!isCameraOn) return false
         if (forceVision) return true
@@ -447,50 +460,108 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         return keywords.any { lower.contains(it) }
     }
 
+    private fun buildPersonalContextIfRelevant(prompt: String): String? {
+        val lower = prompt.lowercase()
+        val sb = StringBuilder()
+        val wantsCalendar = listOf("calendario", "pendiente", "agenda", "cita", "evento", "tengo hoy", "tengo mañana", "semana").any { lower.contains(it) }
+        val wantsNotes = listOf("nota", "apunte", "lista", "recordatorio").any { lower.contains(it) }
+
+        if (wantsCalendar) {
+            sb.append(CalendarNotesManager.getUpcomingEvents(this, 7)).append("\n")
+        }
+        if (wantsNotes) {
+            sb.append(CalendarNotesManager.getAllNotes(this)).append("\n")
+        }
+        return sb.toString().trim().ifEmpty { null }
+    }
+
     private fun processUserPrompt(prompt: String, forceVision: Boolean) {
+        // Comandos ultra-rápidos sin latencia de IA
+        val norm = prompt.trim().lowercase().replace(Regex("[.!?]+$"), "")
+        if (norm == "enviar" || norm == "envialo" || norm == "envíalo" || norm == "mandalo" || norm == "mándalo") {
+            appendLog(settings.userName, prompt)
+            val resultMsg = ActionExecutor.execute(this, ActionCommand("ENVIAR_MENSAJE", listOf("ahora")))
+            appendLog("J.A.R.V.I.S.", resultMsg)
+            speak(resultMsg)
+            return
+        }
+
         appendLog(settings.userName, prompt)
         orbCore.text = "PROCESO"
-        tvStatus.text = "CONECTANDO CON IA HÍBRIDA..."
+        tvStatus.text = "PROCESANDO CON SÚPER AGENTE..."
 
         val imageBase64 = if (shouldAttachVision(prompt, forceVision)) captureCameraBase64() else null
         val screenSummary = JarvisAccessibilityService.instance?.readScreenSummary()
 
         lifecycleScope.launch {
-            val firstReply = withContext(Dispatchers.IO) {
-                aiEngine.ask(prompt, imageBase64 = imageBase64, screenSummary = screenSummary)
+            val personalCtx = withContext(Dispatchers.IO) {
+                buildPersonalContextIfRelevant(prompt)
             }
 
-            var activeReply = firstReply
-            var activeParsed = ActionExecutor.parseResponse(activeReply.text)
-
-            // Si la IA pidió búsqueda web en tiempo real, la ejecutamos y devolvemos los datos vivos
-            if (activeParsed.actionType == "BUSCAR_WEB") {
-                val query = activeParsed.args.getOrNull(0) ?: prompt
-                tvStatus.text = "BUSCANDO EN INTERNET: $query"
-                val webData = withContext(Dispatchers.IO) {
-                    WebSearchTool.searchLive(query)
-                }
-                val webReply = withContext(Dispatchers.IO) {
-                    aiEngine.ask(prompt, imageBase64 = null, screenSummary = null, extraWebContext = webData)
-                }
-                activeReply = webReply
-                activeParsed = ActionExecutor.parseResponse(webReply.text)
+            var reply = withContext(Dispatchers.IO) {
+                aiEngine.ask(
+                    userMessage = prompt,
+                    imageBase64 = imageBase64,
+                    screenSummary = screenSummary,
+                    personalContext = personalCtx
+                )
             }
 
-            val finalReply = activeReply
-            val finalParsed = activeParsed
-            val resolvedAction = finalParsed.actionType
+            var parsed = ActionExecutor.parseResponse(reply.text)
 
-            tvStatus.text = "MOTOR ACTIVO: ${finalReply.providerUsed}"
+            // Acciones de consulta en vivo (Web, Calendario, Notas) que devuelven datos a la IA
+            val queryAction = parsed.actions.firstOrNull {
+                it.type == "BUSCAR_WEB" || it.type == "VER_CALENDARIO" || it.type == "VER_NOTAS"
+            }
 
-            val finalSpeech = finalParsed.spokenText.ifBlank { "Listo, ejecutando orden." }
-            appendLog("J.A.R.V.I.S. [${finalReply.providerUsed}]", finalSpeech)
+            if (queryAction != null) {
+                val toolData = when (queryAction.type) {
+                    "BUSCAR_WEB" -> {
+                        val q = queryAction.args.getOrNull(0) ?: prompt
+                        tvStatus.text = "BUSCANDO EN INTERNET: $q"
+                        withContext(Dispatchers.IO) { WebSearchTool.searchLive(q) }
+                    }
+                    "VER_CALENDARIO" -> {
+                        val days = queryAction.args.getOrNull(0)?.toIntOrNull() ?: 7
+                        tvStatus.text = "LEYENDO TU CALENDARIO..."
+                        withContext(Dispatchers.IO) { CalendarNotesManager.getUpcomingEvents(this@MainActivity, days) }
+                    }
+                    "VER_NOTAS" -> {
+                        val filter = queryAction.args.getOrNull(0).orEmpty().let { if (it.equals("todas", true)) "" else it }
+                        tvStatus.text = "LEYENDO TUS NOTAS..."
+                        withContext(Dispatchers.IO) { CalendarNotesManager.getAllNotes(this@MainActivity, filter) }
+                    }
+                    else -> ""
+                }
+
+                reply = withContext(Dispatchers.IO) {
+                    aiEngine.ask(
+                        userMessage = prompt,
+                        imageBase64 = null,
+                        screenSummary = null,
+                        extraToolData = toolData
+                    )
+                }
+                parsed = ActionExecutor.parseResponse(reply.text)
+            }
+
+            tvStatus.text = "MOTOR ACTIVO: ${reply.providerUsed}"
+
+            val finalSpeech = parsed.spokenText.ifBlank { "En marcha, ${settings.userName}." }
+            appendLog("J.A.R.V.I.S. [${reply.providerUsed}]", finalSpeech)
             speak(finalSpeech)
 
-            if (resolvedAction != null && resolvedAction != "BUSCAR_WEB") {
-                val actionNote = ActionExecutor.execute(this@MainActivity, resolvedAction, finalParsed.args)
-                if (actionNote.isNotBlank()) {
-                    appendLog("Acción", actionNote)
+            // Ejecutar todas las acciones de control del dispositivo en secuencia
+            val execActions = parsed.actions.filter {
+                it.type != "BUSCAR_WEB" && it.type != "VER_CALENDARIO" && it.type != "VER_NOTAS"
+            }
+            for ((index, act) in execActions.withIndex()) {
+                if (index > 0) {
+                    delay(1400L)
+                }
+                val note = ActionExecutor.execute(this@MainActivity, act)
+                if (note.isNotBlank()) {
+                    appendLog("Acción [${act.type}]", note)
                 }
             }
         }
@@ -516,7 +587,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             startService(svcIntent)
             bubbleRunning = true
             btnBubble.text = "OCULTAR"
-            appendLog("Sistema", "Burbuja flotante activa. Ya puedes salir a otras apps y tocar el núcleo flotante.")
+            appendLog("Sistema", "Burbuja flotante activa. Ya puedes abrir cualquier app y tocar el núcleo flotante.")
         }
     }
 
@@ -555,7 +626,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 settings.openRouterKey = etOpenRouter.text.toString()
                 settings.userName = etName.text.toString()
                 Toast.makeText(this, "Configuración guardada", Toast.LENGTH_SHORT).show()
-                tvStatus.text = if (settings.hasAnyApiKey()) "CEREBRO HÍBRIDO LISTO" else "FALTA API KEY"
+                tvStatus.text = if (settings.hasAnyApiKey()) "SÚPER AGENTE v2 LISTO" else "FALTA API KEY"
             }
             .setNegativeButton("Cerrar", null)
             .show()
